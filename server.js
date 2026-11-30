@@ -1,0 +1,213 @@
+import { createHash, timingSafeEqual } from 'node:crypto';
+import { createServer } from 'node:http';
+import { fileURLToPath } from 'node:url';
+import { createOpenAI } from './openai.js';
+import { HttpError, localTime, makeReminder, requiredText, timeFormatter } from './reminders.js';
+import { openStore } from './store.js';
+
+const api = '/api/v1';
+const audioFormats = new Map([
+  ['audio/mp4', 'm4a'],
+  ['audio/x-m4a', 'm4a'],
+  ['audio/mpeg', 'mp3'],
+  ['audio/wav', 'wav'],
+  ['audio/webm', 'webm'],
+  ['audio/ogg', 'ogg'],
+]);
+const digest = value => createHash('sha256').update(value).digest();
+const mediaType = request => request.headers['content-type']?.split(';')[0].trim().toLowerCase();
+
+function json(response, status, data) {
+  response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
+  response.end(JSON.stringify(data));
+}
+
+async function readBody(request, limit) {
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of request.iterator({ destroyOnReturn: false })) {
+    size += chunk.length;
+    if (size > limit) throw new HttpError(413, 'Request body is too large.');
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks, size);
+}
+
+function object(value) {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    throw new HttpError(422, 'Expected an object.');
+  }
+  return value;
+}
+
+async function readJson(request) {
+  if (mediaType(request) !== 'application/json') {
+    throw new HttpError(415, 'Send an application/json request.');
+  }
+  const bytes = await readBody(request, 64 * 1024);
+  let value;
+  try {
+    value = JSON.parse(bytes.toString('utf8'));
+  } catch {
+    throw new HttpError(400, 'Invalid JSON.');
+  }
+  return object(value);
+}
+
+function schedule(input, timeZone, source, now) {
+  return makeReminder(object(input), { formatter: timeFormatter(timeZone), timeZone, source, now });
+}
+
+function changeStatus(reminder, input, now) {
+  const { status, snoozeMinutes } = input;
+  if (!['upcoming', 'done', 'acknowledged', 'snoozed', 'missed'].includes(status)) {
+    throw new HttpError(422, 'Choose upcoming, done, acknowledged, snoozed, or missed.');
+  }
+  if (status === 'upcoming') {
+    const nudgeAt = new Date(Date.parse(reminder.eventAt) - reminder.leadMinutes * 60_000).toISOString();
+    return { ...reminder, status, nudgeAt, snoozedUntil: null };
+  }
+  if (status !== 'snoozed') return { ...reminder, status };
+  if (!Number.isInteger(snoozeMinutes) || snoozeMinutes < 1 || snoozeMinutes > 1440) {
+    throw new HttpError(422, 'Snooze must be between 1 and 1440 minutes.');
+  }
+  const nudgeAt = new Date(+now + snoozeMinutes * 60_000).toISOString();
+  return { ...reminder, status, nudgeAt, snoozedUntil: nudgeAt };
+}
+
+export function createApp({ store, token, ai = createOpenAI(), clock = () => new Date() }) {
+  const expectedToken = token ? digest(`Bearer ${token}`) : null;
+  const pendingAudio = new Map();
+
+  function audioFor(reminder) {
+    const { id, spokenText } = reminder;
+    const saved = store.audio(id);
+    if (saved) return saved;
+    if (!pendingAudio.has(id)) {
+      const generation = (async () => {
+        const audio = await ai.speak(spokenText);
+        if (!store.saveAudio(id, audio)) throw new HttpError(404, 'Reminder not found.');
+        return audio;
+      })().finally(() => pendingAudio.delete(id));
+      pendingAudio.set(id, generation);
+    }
+    return pendingAudio.get(id);
+  }
+
+  return createServer(async (request, response) => {
+    response.setHeader('Cache-Control', 'no-store');
+    const method = request.method;
+    try {
+      const url = new URL(request.url, 'http://localhost');
+      const path = url.pathname;
+      if (method === 'GET' && path === `${api}/health`) return json(response, 200, { ok: true });
+      if (expectedToken && !timingSafeEqual(digest(request.headers.authorization ?? ''), expectedToken)) {
+        response.setHeader('WWW-Authenticate', 'Bearer');
+        throw new HttpError(401, 'A valid bearer token is required.');
+      }
+
+      if (method === 'GET' && (path === `${api}/reminders` || path === `${api}/reminders/due`)) {
+        const dueAt = path.endsWith('/due') ? clock().toISOString() : undefined;
+        return json(response, 200, { reminders: store.list(dueAt) });
+      }
+
+      if (method === 'POST' && path === `${api}/reminders`) {
+        const input = await readJson(request);
+        const entries = input.reminders ?? [input];
+        const source = input.source ?? 'manual';
+        if (!Array.isArray(entries) || entries.length < 1 || entries.length > 10 ||
+            !['manual', 'voice'].includes(source)) {
+          throw new HttpError(422, 'Provide 1 to 10 reminders and a manual or voice source.');
+        }
+        const now = clock();
+        const reminders = entries.map(entry => schedule(entry, input.timeZone, source, now));
+        store.insertAll(reminders);
+        return json(response, 201, { reminders });
+      }
+
+      if (method === 'POST' && path === `${api}/voice/parse`) {
+        const input = await readJson(request);
+        const command = requiredText(input.command, 'Command', 2000);
+        const formatter = timeFormatter(input.timeZone);
+        const result = await ai.parse(command, input.timeZone, localTime(formatter, clock()));
+        if (typeof result?.clarification === 'string' && result.clarification.trim()) {
+          return json(response, 200, { clarification: result.clarification, reminders: [] });
+        }
+        if (!Array.isArray(result?.reminders) || result.reminders.length < 1 || result.reminders.length > 10) {
+          throw new HttpError(502, 'The AI returned an invalid reminder draft. Try rephrasing the command.');
+        }
+        const now = clock();
+        const reminders = result.reminders.map(entry => {
+          const reminder = schedule(entry, input.timeZone, 'voice', now);
+          const { eventAt, nudgeAt, title, category, leadMinutes, items, spokenText } = reminder;
+          return {
+            title, category, leadMinutes, eventAt, nudgeAt, spokenText,
+            localDateTime: entry.localDateTime, items: items.map(item => item.label),
+          };
+        });
+        return json(response, 200, { clarification: null, timeZone: input.timeZone, reminders });
+      }
+
+      if (method === 'POST' && path === `${api}/voice/transcribe`) {
+        const type = mediaType(request);
+        const extension = audioFormats.get(type);
+        if (!extension) throw new HttpError(415, 'Send raw M4A, MP3, WAV, WebM, or Ogg audio.');
+        const bytes = await readBody(request, 10 * 1024 * 1024);
+        if (!bytes.length) throw new HttpError(422, 'The recording is empty.');
+        const transcript = await ai.transcribe(bytes, type, extension);
+        if (typeof transcript !== 'string' || !transcript.trim()) {
+          throw new HttpError(422, 'No speech was recognized. Try again.');
+        }
+        return json(response, 200, { transcript: transcript.trim() });
+      }
+
+      const match = /^\/api\/v1\/reminders\/([0-9a-f-]{36})(\/audio)?$/.exec(path);
+      if (match) {
+        const [, id, audio] = match;
+        if (method === 'DELETE' && !audio && store.remove(id)) {
+          response.writeHead(204);
+          return response.end();
+        }
+        if (method === 'GET' || (method === 'PATCH' && !audio)) {
+          const input = method === 'PATCH' ? await readJson(request) : null;
+          const reminder = store.get(id);
+          if (!reminder) throw new HttpError(404, 'Reminder not found.');
+          if (audio) {
+            if (reminder.alertStyle !== 'voiceAlarm') throw new HttpError(409, 'This reminder is notification-only.');
+            const bytes = await audioFor(reminder);
+            response.writeHead(200, { 'Content-Type': 'audio/mpeg', 'Content-Length': bytes.length });
+            return response.end(bytes);
+          }
+          if (!input) return json(response, 200, reminder);
+          const updated = changeStatus(reminder, input, clock());
+          store.update(updated);
+          return json(response, 200, updated);
+        }
+      }
+      throw new HttpError(404, 'Endpoint or reminder not found.');
+    } catch (error) {
+      if (!(error instanceof HttpError)) console.error(error);
+      if (error.status === 413) response.setHeader('Connection', 'close');
+      if (!response.destroyed) {
+        json(response, error instanceof HttpError ? error.status : 500, {
+          error: error instanceof HttpError ? error.message : 'Unexpected server error.',
+        });
+      }
+    }
+  });
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  const host = process.env.HOST || '127.0.0.1';
+  const port = Number(process.env.PORT || 3000);
+  const token = process.env.NUDGILO_API_TOKEN?.trim();
+  if (!token && !['127.0.0.1', '::1', 'localhost'].includes(host)) {
+    throw new Error('Set NUDGILO_API_TOKEN before listening outside localhost.');
+  }
+  const store = openStore(process.env.NUDGILO_DB_PATH || fileURLToPath(new URL('./data/reminders.sqlite', import.meta.url)));
+  const server = createApp({ store, token });
+  server.listen(port, host, () => console.log(`Nudgilo API listening on ${host}:${server.address().port}`));
+  for (const signal of ['SIGINT', 'SIGTERM']) {
+    process.once(signal, () => server.close(() => store.close()));
+  }
+}
