@@ -47,15 +47,19 @@ leadMinutes is 0, and spokenText is "It's time to go to the office. Remember to 
 earphones, and lunch."`;
 
 export function createOpenAI(env = process.env, fetcher = fetch) {
-  async function request(path, payload) {
-    if (!env.OPENAI_API_KEY) throw new HttpError(503, 'AI is unavailable until the server API key is configured.');
+  const useGroq = Boolean(env.GROQ_API_KEY);
+
+  async function request(path, payload, groq = useGroq) {
+    const key = groq ? env.GROQ_API_KEY : env.OPENAI_API_KEY;
+    const baseUrl = groq ? "https://api.groq.com/openai/v1" : "https://api.openai.com/v1";
+    if (!key) throw new HttpError(503, 'AI is unavailable until the server API key is configured.');
     const multipart = payload instanceof FormData;
     let response;
     try {
-      response = await fetcher(`https://api.openai.com/v1/${path}`, {
+      response = await fetcher(`${baseUrl}/${path}`, {
         method: 'POST',
         headers: {
-          Authorization: `Bearer ${env.OPENAI_API_KEY}`,
+          Authorization: `Bearer ${key}`,
           ...(multipart ? {} : { 'Content-Type': 'application/json' }),
         },
         body: multipart ? payload : JSON.stringify(payload),
@@ -71,17 +75,44 @@ export function createOpenAI(env = process.env, fetcher = fetch) {
     return response;
   }
 
+  async function elevenLabs(path, body, headers = {}) {
+    let response;
+    try {
+      response = await fetcher(`https://api.elevenlabs.io/v1/${path}`, {
+        method: 'POST',
+        headers: { 'xi-api-key': env.ELEVENLABS_API_KEY, ...headers },
+        body,
+        signal: AbortSignal.timeout(25_000),
+      });
+    } catch {
+      throw new HttpError(502, 'Could not reach ElevenLabs. Try again.');
+    }
+    if (!response.ok) {
+      await response.body?.cancel();
+      throw new HttpError(response.status === 429 ? 503 : 502, 'ElevenLabs could not process this request.');
+    }
+    return response;
+  }
+
   return {
     async transcribe(bytes, type, extension) {
       const body = new FormData();
-      body.append('model', env.OPENAI_TRANSCRIBE_MODEL || 'gpt-4o-mini-transcribe');
       body.append('file', new Blob([bytes], { type }), `command.${extension}`);
+      if (env.ELEVENLABS_API_KEY) {
+        body.append('model_id', env.ELEVENLABS_TRANSCRIBE_MODEL || 'scribe_v3');
+        return (await (await elevenLabs('speech-to-text', body)).json()).text;
+      }
+      body.append('model', useGroq
+        ? env.GROQ_TRANSCRIBE_MODEL || 'whisper-large-v3-turbo'
+        : env.OPENAI_TRANSCRIBE_MODEL || 'gpt-4o-mini-transcribe');
       const result = await (await request('audio/transcriptions', body)).json();
       return result.text;
     },
     async parse(command, timeZone, nowLocal) {
       const result = await (await request('chat/completions', {
-        model: env.OPENAI_PARSE_MODEL || 'gpt-4o-mini',
+        model: useGroq
+          ? env.GROQ_PARSE_MODEL || 'openai/gpt-oss-20b'
+          : env.OPENAI_PARSE_MODEL || 'gpt-4o-mini',
         messages: [
           { role: 'system', content: instructions },
           { role: 'user', content: JSON.stringify({ command, timeZone, nowLocal }) },
@@ -98,12 +129,22 @@ export function createOpenAI(env = process.env, fetcher = fetch) {
       }
     },
     async speak(input) {
+      if (env.ELEVENLABS_API_KEY) {
+        const voice = env.ELEVENLABS_VOICE_ID?.trim();
+        if (!voice) throw new HttpError(503, 'The ElevenLabs voice ID is not configured.');
+        const response = await elevenLabs(
+          `text-to-speech/${encodeURIComponent(voice)}?output_format=mp3_44100_128`,
+          JSON.stringify({ text: input, model_id: env.ELEVENLABS_SPEECH_MODEL || 'eleven_multilingual_v2' }),
+          { 'Content-Type': 'application/json', Accept: 'audio/mpeg' },
+        );
+        return Buffer.from(await response.arrayBuffer());
+      }
       const response = await request('audio/speech', {
         model: env.OPENAI_SPEECH_MODEL || 'gpt-4o-mini-tts',
         voice: env.OPENAI_SPEECH_VOICE || 'alloy',
         input,
         response_format: 'mp3',
-      });
+      }, false);
       return Buffer.from(await response.arrayBuffer());
     },
   };
