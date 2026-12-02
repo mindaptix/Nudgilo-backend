@@ -1,4 +1,5 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { createOpenAI } from './openai.js';
@@ -6,6 +7,14 @@ import { HttpError, localTime, makeReminder, requiredText, timeFormatter } from 
 import { openStore } from './store.js';
 
 const api = '/api/v1';
+const supportPage = readFileSync(new URL('./public/support.html', import.meta.url));
+const privacyPage = readFileSync(new URL('./public/privacy.html', import.meta.url));
+const publicPages = new Map([
+  ['/support', supportPage],
+  ['/support/', supportPage],
+  ['/privacy', privacyPage],
+  ['/privacy/', privacyPage],
+]);
 const audioFormats = new Map([
   ['audio/mp4', 'm4a'],
   ['audio/x-m4a', 'm4a'],
@@ -100,6 +109,14 @@ export function createApp({ store, token, ai = createOpenAI(), clock = () => new
     try {
       const url = new URL(request.url, 'http://localhost');
       const path = url.pathname;
+      const page = publicPages.get(path);
+      if (page && (method === 'GET' || method === 'HEAD')) {
+        response.writeHead(200, {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Content-Length': page.length,
+        });
+        return response.end(method === 'HEAD' ? undefined : page);
+      }
       if (method === 'GET' && path === `${api}/health`) return json(response, 200, { ok: true });
       if (expectedToken && !timingSafeEqual(digest(request.headers.authorization ?? ''), expectedToken)) {
         response.setHeader('WWW-Authenticate', 'Bearer');
