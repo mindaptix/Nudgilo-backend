@@ -62,3 +62,4 @@ Use HTTPS and per-user credentials for a released app.
 
 Run `npm test` from this directory to exercise SQLite, scheduling, and the HTTP API with mocked AI responses.
 # Clock-and-clue-backend
+# Nudgilo-backend
