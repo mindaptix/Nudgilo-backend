@@ -1,0 +1,386 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Nudgilo Audio Call</title>
+  <style>
+    :root {
+      --bg: #0b141a;
+      --card: #111b21;
+      --accent: #00a884;
+      --danger: #ea4335;
+      --muted: #8696a0;
+      --text: #e9edef;
+      --surface: #202c33;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: grid;
+      place-items: center;
+      background: radial-gradient(circle at top, #132833 0%, var(--bg) 65%);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      padding: 16px;
+    }
+    .card {
+      width: 100%;
+      max-width: 390px;
+      background: var(--card);
+      border: 1px solid rgba(255,255,255,0.08);
+      border-radius: 24px;
+      padding: 28px 24px;
+      text-align: center;
+      box-shadow: 0 24px 60px rgba(0,0,0,0.45);
+    }
+    .avatar {
+      width: 88px;
+      height: 88px;
+      margin: 8px auto 16px;
+      border-radius: 50%;
+      background: linear-gradient(135deg, #00a884, #007a60);
+      display: grid;
+      place-items: center;
+      font-size: 36px;
+      font-weight: 700;
+      box-shadow: 0 0 0 8px rgba(0, 168, 132, 0.14);
+    }
+    .avatar.pulse {
+      animation: pulse 1.6s infinite;
+    }
+    @keyframes pulse {
+      0% { box-shadow: 0 0 0 0 rgba(0, 168, 132, 0.45); }
+      70% { box-shadow: 0 0 0 18px rgba(0, 168, 132, 0); }
+      100% { box-shadow: 0 0 0 0 rgba(0, 168, 132, 0); }
+    }
+    h1 {
+      margin: 0 0 6px;
+      font-size: 20px;
+      font-weight: 600;
+    }
+    .status {
+      color: var(--muted);
+      font-size: 14px;
+      min-height: 20px;
+      margin-bottom: 20px;
+    }
+    .status.connected { color: #25d366; font-weight: 500; }
+    .link-box {
+      display: flex;
+      gap: 8px;
+      background: var(--surface);
+      padding: 8px 10px;
+      border-radius: 12px;
+      margin-bottom: 24px;
+      align-items: center;
+    }
+    .link-box input {
+      flex: 1;
+      background: transparent;
+      border: 0;
+      color: var(--text);
+      font-size: 12px;
+      outline: none;
+      min-width: 0;
+    }
+    .btn-small {
+      background: rgba(255,255,255,0.1);
+      color: var(--text);
+      border: 0;
+      border-radius: 8px;
+      padding: 6px 10px;
+      font-size: 12px;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .btn-small:hover { background: rgba(255,255,255,0.18); }
+    .controls {
+      display: flex;
+      justify-content: center;
+      gap: 18px;
+      margin-top: 8px;
+    }
+    .circle-btn {
+      width: 60px;
+      height: 60px;
+      border-radius: 50%;
+      border: 0;
+      color: #fff;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      display: grid;
+      place-items: center;
+      transition: transform 0.12s ease, opacity 0.12s ease;
+    }
+    .circle-btn:active { transform: scale(0.94); }
+    .circle-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+    .btn-call { background: var(--accent); width: auto; padding: 0 28px; border-radius: 999px; }
+    .btn-mute { background: var(--surface); }
+    .btn-mute.active { background: #3b4a54; color: #ff8a80; }
+    .btn-end { background: var(--danger); }
+    .hidden { display: none !important; }
+    .peer-note {
+      margin-top: 16px;
+      font-size: 12px;
+      color: var(--muted);
+    }
+  </style>
+</head>
+<body>
+  <main class="card">
+    <div id="avatar" class="avatar">N</div>
+    <h1>Voice Call</h1>
+    <div id="status" class="status">Ready to join</div>
+
+    <div class="link-box">
+      <input id="shareUrl" type="text" readonly aria-label="Call link" />
+      <button id="copyBtn" class="btn-small" type="button">Copy</button>
+    </div>
+
+    <div class="controls">
+      <button id="joinBtn" class="circle-btn btn-call" type="button">Join Call</button>
+      <button id="muteBtn" class="circle-btn btn-mute hidden" type="button">Mute</button>
+      <button id="endBtn" class="circle-btn btn-end hidden" type="button">End</button>
+    </div>
+
+    <div id="peerNote" class="peer-note">Share this link with the other person to talk in real time.</div>
+    <div id="remoteAudio"></div>
+  </main>
+
+  <script>
+    const statusEl = document.getElementById('status');
+    const avatarEl = document.getElementById('avatar');
+    const shareInput = document.getElementById('shareUrl');
+    const copyBtn = document.getElementById('copyBtn');
+    const joinBtn = document.getElementById('joinBtn');
+    const muteBtn = document.getElementById('muteBtn');
+    const endBtn = document.getElementById('endBtn');
+    const peerNoteEl = document.getElementById('peerNote');
+    const remoteAudioEl = document.getElementById('remoteAudio');
+
+    function resolveRoomId() {
+      const match = /^\/call\/([A-Za-z0-9_-]{4,64})\/?$/.exec(location.pathname);
+      if (match) return match[1];
+      const bytes = new Uint8Array(6);
+      crypto.getRandomValues(bytes);
+      const id = btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+      history.replaceState(null, '', `/call/${id}`);
+      return id;
+    }
+
+    const roomId = resolveRoomId();
+    shareInput.value = location.href;
+
+    let ws = null;
+    let localStream = null;
+    let iceServers = [{ urls: 'stun:stun.l.google.com:19302' }];
+    let muted = false;
+    let timerHandle = null;
+    let connectedAt = null;
+    let pingHandle = null;
+    const peers = new Map();
+
+    copyBtn.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(shareInput.value);
+        copyBtn.textContent = 'Copied';
+        setTimeout(() => { copyBtn.textContent = 'Copy'; }, 1500);
+      } catch {
+        shareInput.select();
+      }
+    });
+
+    function setStatus(text, connected = false) {
+      statusEl.textContent = text;
+      statusEl.classList.toggle('connected', connected);
+      avatarEl.classList.toggle('pulse', !connected && Boolean(ws));
+    }
+
+    function startTimer() {
+      if (timerHandle) return;
+      connectedAt = Date.now();
+      timerHandle = setInterval(() => {
+        const secs = Math.floor((Date.now() - connectedAt) / 1000);
+        const mm = String(Math.floor(secs / 60)).padStart(2, '0');
+        const ss = String(secs % 60).padStart(2, '0');
+        setStatus(`Connected • ${mm}:${ss}`, true);
+      }, 1000);
+    }
+
+    function stopTimer() {
+      if (timerHandle) {
+        clearInterval(timerHandle);
+        timerHandle = null;
+      }
+      connectedAt = null;
+    }
+
+    function createPeerConnection(remotePeerId) {
+      if (peers.has(remotePeerId)) return peers.get(remotePeerId);
+      const pc = new RTCPeerConnection({ iceServers });
+
+      for (const track of localStream.getTracks()) {
+        pc.addTrack(track, localStream);
+      }
+
+      pc.onicecandidate = event => {
+        if (event.candidate && ws?.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: 'ice-candidate', to: remotePeerId, candidate: event.candidate }));
+        }
+      };
+
+      pc.ontrack = event => {
+        let audio = document.getElementById(`audio-${remotePeerId}`);
+        if (!audio) {
+          audio = document.createElement('audio');
+          audio.id = `audio-${remotePeerId}`;
+          audio.autoplay = true;
+          audio.playsInline = true;
+          remoteAudioEl.appendChild(audio);
+        }
+        audio.srcObject = event.streams[0];
+        startTimer();
+      };
+
+      pc.onconnectionstatechange = () => {
+        if (pc.connectionState === 'connected') {
+          startTimer();
+        } else if (['disconnected', 'failed', 'closed'].includes(pc.connectionState)) {
+          removePeer(remotePeerId);
+        }
+      };
+
+      peers.set(remotePeerId, pc);
+      return pc;
+    }
+
+    function removePeer(remotePeerId) {
+      const pc = peers.get(remotePeerId);
+      if (pc) {
+        pc.close();
+        peers.delete(remotePeerId);
+      }
+      document.getElementById(`audio-${remotePeerId}`)?.remove();
+      if (peers.size === 0 && ws?.readyState === WebSocket.OPEN) {
+        stopTimer();
+        setStatus('Waiting for someone to join...');
+      }
+    }
+
+    async function callPeer(remotePeerId) {
+      setStatus('Connecting...');
+      const pc = createPeerConnection(remotePeerId);
+      const offer = await pc.createOffer();
+      await pc.setLocalDescription(offer);
+      ws.send(JSON.stringify({ type: 'offer', to: remotePeerId, sdp: pc.localDescription }));
+    }
+
+    async function startCall() {
+      joinBtn.disabled = true;
+      setStatus('Requesting microphone...');
+      try {
+        localStream = await navigator.mediaDevices.getUserMedia({
+          audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+          video: false,
+        });
+      } catch {
+        joinBtn.disabled = false;
+        setStatus('Microphone permission denied');
+        return;
+      }
+
+      const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+      ws = new WebSocket(`${proto}//${location.host}/ws/call/${roomId}`);
+
+      ws.onopen = () => {
+        joinBtn.classList.add('hidden');
+        muteBtn.classList.remove('hidden');
+        endBtn.classList.remove('hidden');
+        setStatus('Waiting for someone to join...');
+        pingHandle = setInterval(() => {
+          if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'ping' }));
+        }, 25000);
+      };
+
+      ws.onmessage = async event => {
+        const msg = JSON.parse(event.data);
+        if (msg.type === 'welcome') {
+          if (Array.isArray(msg.iceServers)) iceServers = msg.iceServers;
+          for (const existingPeerId of msg.peers) {
+            await callPeer(existingPeerId);
+          }
+        } else if (msg.type === 'peer-joined') {
+          setStatus('Ringing...');
+        } else if (msg.type === 'offer') {
+          setStatus('Connecting...');
+          const pc = createPeerConnection(msg.from);
+          await pc.setRemoteDescription(new RTCSessionDescription(msg.sdp));
+          const answer = await pc.createAnswer();
+          await pc.setLocalDescription(answer);
+          ws.send(JSON.stringify({ type: 'answer', to: msg.from, sdp: pc.localDescription }));
+        } else if (msg.type === 'answer') {
+          const pc = peers.get(msg.from);
+          if (pc) await pc.setRemoteDescription(new RTCSessionDescription(msg.sdp));
+        } else if (msg.type === 'ice-candidate') {
+          const pc = peers.get(msg.from);
+          if (pc && msg.candidate) await pc.addIceCandidate(new RTCIceCandidate(msg.candidate));
+        } else if (msg.type === 'mute') {
+          peerNoteEl.textContent = 'Other participant muted their mic';
+        } else if (msg.type === 'unmute') {
+          peerNoteEl.textContent = 'Other participant unmuted';
+        } else if (msg.type === 'hangup' || msg.type === 'peer-left') {
+          removePeer(msg.from || msg.peerId);
+        }
+      };
+
+      ws.onclose = () => cleanupCall('Call ended');
+    }
+
+    function cleanupCall(label = 'Call ended') {
+      stopTimer();
+      if (pingHandle) {
+        clearInterval(pingHandle);
+        pingHandle = null;
+      }
+      for (const peerId of [...peers.keys()]) removePeer(peerId);
+      if (localStream) {
+        for (const track of localStream.getTracks()) track.stop();
+        localStream = null;
+      }
+      if (ws && ws.readyState === WebSocket.OPEN) ws.close();
+      ws = null;
+      muted = false;
+      muteBtn.textContent = 'Mute';
+      muteBtn.classList.remove('active');
+      muteBtn.classList.add('hidden');
+      endBtn.classList.add('hidden');
+      joinBtn.classList.remove('hidden');
+      joinBtn.disabled = false;
+      setStatus(label);
+    }
+
+    joinBtn.addEventListener('click', startCall);
+
+    muteBtn.addEventListener('click', () => {
+      if (!localStream) return;
+      muted = !muted;
+      for (const track of localStream.getAudioTracks()) track.enabled = !muted;
+      muteBtn.textContent = muted ? 'Unmute' : 'Mute';
+      muteBtn.classList.toggle('active', muted);
+      if (ws?.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ type: muted ? 'mute' : 'unmute' }));
+      }
+    });
+
+    endBtn.addEventListener('click', () => {
+      if (ws?.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ type: 'hangup' }));
+      }
+      cleanupCall('Call ended');
+    });
+  </script>
+</body>
+</html>

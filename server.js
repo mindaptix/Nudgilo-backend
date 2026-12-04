@@ -2,6 +2,7 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { fileURLToPath } from 'node:url';
+import { createCallSignaling } from './calls.js';
 import { createOpenAI } from './openai.js';
 import { HttpError, localTime, makeReminder, requiredText, timeFormatter } from './reminders.js';
 import { openStore } from './store.js';
@@ -9,6 +10,7 @@ import { openStore } from './store.js';
 const api = '/api/v1';
 const supportPage = readFileSync(new URL('./public/support.html', import.meta.url));
 const privacyPage = readFileSync(new URL('./public/privacy.html', import.meta.url));
+const callPage = readFileSync(new URL('./public/call.html', import.meta.url));
 const publicPages = new Map([
   ['/support', supportPage],
   ['/support/', supportPage],
@@ -84,9 +86,19 @@ function changeStatus(reminder, input, now) {
   return { ...reminder, status, nudgeAt, snoozedUntil: nudgeAt };
 }
 
-export function createApp({ store, token, ai = createOpenAI(), clock = () => new Date() }) {
+export function createApp({ store, token, ai = createOpenAI(), clock = () => new Date(), calls = createCallSignaling() }) {
   const expectedToken = token ? digest(`Bearer ${token}`) : null;
   const pendingAudio = new Map();
+
+  function callUrls(request, roomId) {
+    const proto = request.headers['x-forwarded-proto']?.split(',')[0].trim() || 'http';
+    const host = request.headers.host || 'localhost';
+    const wsProto = proto === 'https' ? 'wss' : 'ws';
+    return {
+      callUrl: `${proto}://${host}/call/${roomId}`,
+      wsUrl: `${wsProto}://${host}/ws/call/${roomId}`,
+    };
+  }
 
   function audioFor(reminder) {
     const { id, spokenText } = reminder;
@@ -103,13 +115,14 @@ export function createApp({ store, token, ai = createOpenAI(), clock = () => new
     return pendingAudio.get(id);
   }
 
-  return createServer(async (request, response) => {
+  const server = createServer(async (request, response) => {
     response.setHeader('Cache-Control', 'no-store');
     const method = request.method;
     try {
       const url = new URL(request.url, 'http://localhost');
       const path = url.pathname;
-      const page = publicPages.get(path);
+      const page = publicPages.get(path)
+        ?? ((path === '/call' || /^\/call\/[A-Za-z0-9_-]{4,64}\/?$/.test(path)) ? callPage : null);
       if (page && (method === 'GET' || method === 'HEAD')) {
         response.writeHead(200, {
           'Content-Type': 'text/html; charset=utf-8',
@@ -178,6 +191,18 @@ export function createApp({ store, token, ai = createOpenAI(), clock = () => new
         return json(response, 200, { transcript: transcript.trim() });
       }
 
+      if (method === 'POST' && path === `${api}/calls`) {
+        const room = calls.createRoom();
+        return json(response, 201, { ...room, ...callUrls(request, room.roomId) });
+      }
+
+      const callMatch = /^\/api\/v1\/calls\/([A-Za-z0-9_-]{4,64})$/.exec(path);
+      if (callMatch && method === 'GET') {
+        const room = calls.getRoom(callMatch[1]);
+        if (!room) throw new HttpError(404, 'Call room not found.');
+        return json(response, 200, { ...room, ...callUrls(request, room.roomId) });
+      }
+
       const match = /^\/api\/v1\/reminders\/([0-9a-f-]{36})(\/audio)?$/.exec(path);
       if (match) {
         const [, id, audio] = match;
@@ -212,6 +237,12 @@ export function createApp({ store, token, ai = createOpenAI(), clock = () => new
       }
     }
   });
+
+  server.on('upgrade', (request, socket) => {
+    calls.handleUpgrade(request, socket);
+  });
+
+  return server;
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
