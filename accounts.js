@@ -20,6 +20,10 @@ export function createAccounts(db) {
     CREATE INDEX IF NOT EXISTS account_sessions_expiry ON account_sessions(expires_at);
   `);
 
+  const findSession = db.prepare(
+    'SELECT account_id FROM account_sessions WHERE token_hash = ? AND expires_at > ?',
+  );
+
   let activeDerivations = 0;
   const attempts = new Map();
   const dummySalt = randomBytes(16).toString('hex');
@@ -88,6 +92,11 @@ export function createAccounts(db) {
       const expected = account ? Buffer.from(account.password_hash, 'hex') : Buffer.alloc(64);
       if (!timingSafeEqual(key, expected) || !account) throw invalidCredentials();
       return session(account);
+    },
+
+    accountIdForToken(token) {
+      if (!/^[A-Za-z0-9_-]{43}$/.test(token)) return null;
+      return findSession.get(hashToken(token), Date.now())?.account_id ?? null;
     },
 
     signOut(token) {

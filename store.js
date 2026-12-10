@@ -18,28 +18,42 @@ export function openStore(path) {
     CREATE INDEX IF NOT EXISTS reminders_due ON reminders(status, nudge_at);
   `);
 
-  const insert = db.prepare('INSERT INTO reminders (id, nudge_at, status, payload) VALUES (?, ?, ?, ?)');
-  const update = db.prepare('UPDATE reminders SET nudge_at = ?, status = ?, payload = ? WHERE id = ?');
+  const accounts = createAccounts(db);
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    if (!db.prepare('PRAGMA table_info(reminders)').all().some(column => column.name === 'account_id')) {
+      db.exec('ALTER TABLE reminders ADD COLUMN account_id TEXT REFERENCES accounts(id)');
+    }
+    db.exec('CREATE INDEX IF NOT EXISTS reminders_account_due ON reminders(account_id, status, nudge_at)');
+    db.exec('COMMIT');
+  } catch (error) {
+    db.exec('ROLLBACK');
+    db.close();
+    throw error;
+  }
 
-  function get(id) {
-    const row = db.prepare('SELECT payload FROM reminders WHERE id = ?').get(id);
+  const insert = db.prepare('INSERT INTO reminders (id, nudge_at, status, payload, account_id) VALUES (?, ?, ?, ?, ?)');
+  const update = db.prepare('UPDATE reminders SET nudge_at = ?, status = ?, payload = ? WHERE id = ? AND account_id = ?');
+
+  function get(accountId, id) {
+    const row = db.prepare('SELECT payload FROM reminders WHERE id = ? AND account_id = ?').get(id, accountId);
     return row ? JSON.parse(row.payload) : null;
   }
 
   return {
-    accounts: createAccounts(db),
+    accounts,
     get,
-    list(dueAt) {
+    list(accountId, dueAt) {
       const rows = dueAt
-        ? db.prepare("SELECT payload FROM reminders WHERE status IN ('upcoming', 'snoozed') AND nudge_at <= ? ORDER BY nudge_at, id").all(dueAt)
-        : db.prepare('SELECT payload FROM reminders ORDER BY nudge_at, id').all();
+        ? db.prepare("SELECT payload FROM reminders WHERE account_id = ? AND status IN ('upcoming', 'snoozed') AND nudge_at <= ? ORDER BY nudge_at, id").all(accountId, dueAt)
+        : db.prepare('SELECT payload FROM reminders WHERE account_id = ? ORDER BY nudge_at, id').all(accountId);
       return rows.map(row => JSON.parse(row.payload));
     },
-    insertAll(reminders) {
+    insertAll(accountId, reminders) {
       db.exec('BEGIN IMMEDIATE');
       try {
         for (const reminder of reminders) {
-          insert.run(reminder.id, reminder.nudgeAt, reminder.status, JSON.stringify(reminder));
+          insert.run(reminder.id, reminder.nudgeAt, reminder.status, JSON.stringify(reminder), accountId);
         }
         db.exec('COMMIT');
       } catch (error) {
@@ -47,17 +61,17 @@ export function openStore(path) {
         throw error;
       }
     },
-    update(reminder) {
-      update.run(reminder.nudgeAt, reminder.status, JSON.stringify(reminder), reminder.id);
+    update(accountId, reminder) {
+      update.run(reminder.nudgeAt, reminder.status, JSON.stringify(reminder), reminder.id, accountId);
     },
-    remove(id) {
-      return db.prepare('DELETE FROM reminders WHERE id = ?').run(id).changes > 0;
+    remove(accountId, id) {
+      return db.prepare('DELETE FROM reminders WHERE id = ? AND account_id = ?').run(id, accountId).changes > 0;
     },
-    audio(id) {
-      return db.prepare('SELECT audio FROM reminders WHERE id = ?').get(id)?.audio;
+    audio(accountId, id) {
+      return db.prepare('SELECT audio FROM reminders WHERE id = ? AND account_id = ?').get(id, accountId)?.audio;
     },
-    saveAudio(id, audio) {
-      return db.prepare('UPDATE reminders SET audio = ? WHERE id = ?').run(audio, id).changes > 0;
+    saveAudio(accountId, id, audio) {
+      return db.prepare('UPDATE reminders SET audio = ? WHERE id = ? AND account_id = ?').run(audio, id, accountId).changes > 0;
     },
     close() {
       db.close();

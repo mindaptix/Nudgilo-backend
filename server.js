@@ -100,14 +100,14 @@ export function createApp({ store, token, ai = createOpenAI(), clock = () => new
     };
   }
 
-  function audioFor(reminder) {
+  function audioFor(accountId, reminder) {
     const { id, spokenText } = reminder;
-    const saved = store.audio(id);
+    const saved = store.audio(accountId, id);
     if (saved) return saved;
     if (!pendingAudio.has(id)) {
       const generation = (async () => {
         const audio = await ai.speak(spokenText);
-        if (!store.saveAudio(id, audio)) throw new HttpError(404, 'Reminder not found.');
+        if (!store.saveAudio(accountId, id, audio)) throw new HttpError(404, 'Reminder not found.');
         return audio;
       })().finally(() => pendingAudio.delete(id));
       pendingAudio.set(id, generation);
@@ -131,11 +131,6 @@ export function createApp({ store, token, ai = createOpenAI(), clock = () => new
         return response.end(method === 'HEAD' ? undefined : page);
       }
       if (method === 'GET' && path === `${api}/health`) return json(response, 200, { ok: true });
-      if (expectedToken && !timingSafeEqual(digest(request.headers.authorization ?? ''), expectedToken)) {
-        response.setHeader('WWW-Authenticate', 'Bearer');
-        throw new HttpError(401, 'A valid bearer token is required.');
-      }
-
       if (method === 'POST' && path === `${api}/auth/sign-up`) {
         return json(response, 201, await store.accounts.register(await readJson(request)));
       }
@@ -152,9 +147,19 @@ export function createApp({ store, token, ai = createOpenAI(), clock = () => new
         return response.end();
       }
 
+      const authorization = request.headers.authorization ?? '';
+      const session = /^Bearer ([A-Za-z0-9_-]{43})$/i.exec(authorization);
+      const accountId = session ? store.accounts.accountIdForToken(session[1]) : null;
+      const reminderPath = path === `${api}/reminders` || path.startsWith(`${api}/reminders/`);
+      if (reminderPath ? !accountId :
+          expectedToken && !accountId && !timingSafeEqual(digest(authorization), expectedToken)) {
+        response.setHeader('WWW-Authenticate', 'Bearer');
+        throw new HttpError(401, 'A valid bearer token is required.');
+      }
+
       if (method === 'GET' && (path === `${api}/reminders` || path === `${api}/reminders/due`)) {
         const dueAt = path.endsWith('/due') ? clock().toISOString() : undefined;
-        return json(response, 200, { reminders: store.list(dueAt) });
+        return json(response, 200, { reminders: store.list(accountId, dueAt) });
       }
 
       if (method === 'POST' && path === `${api}/reminders`) {
@@ -167,7 +172,7 @@ export function createApp({ store, token, ai = createOpenAI(), clock = () => new
         }
         const now = clock();
         const reminders = entries.map(entry => schedule(entry, input.timeZone, source, now));
-        store.insertAll(reminders);
+        store.insertAll(accountId, reminders);
         return json(response, 201, { reminders });
       }
 
@@ -222,23 +227,23 @@ export function createApp({ store, token, ai = createOpenAI(), clock = () => new
       const match = /^\/api\/v1\/reminders\/([0-9a-f-]{36})(\/audio)?$/.exec(path);
       if (match) {
         const [, id, audio] = match;
-        if (method === 'DELETE' && !audio && store.remove(id)) {
+        if (method === 'DELETE' && !audio && store.remove(accountId, id)) {
           response.writeHead(204);
           return response.end();
         }
         if (method === 'GET' || (method === 'PATCH' && !audio)) {
           const input = method === 'PATCH' ? await readJson(request) : null;
-          const reminder = store.get(id);
+          const reminder = store.get(accountId, id);
           if (!reminder) throw new HttpError(404, 'Reminder not found.');
           if (audio) {
             if (reminder.alertStyle !== 'voiceAlarm') throw new HttpError(409, 'This reminder is notification-only.');
-            const bytes = await audioFor(reminder);
+            const bytes = await audioFor(accountId, reminder);
             response.writeHead(200, { 'Content-Type': 'audio/mpeg', 'Content-Length': bytes.length });
             return response.end(bytes);
           }
           if (!input) return json(response, 200, reminder);
           const updated = changeStatus(reminder, input, clock());
-          store.update(updated);
+          store.update(accountId, updated);
           return json(response, 200, updated);
         }
       }

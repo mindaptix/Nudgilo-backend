@@ -6,6 +6,8 @@ import { test } from 'node:test';
 import { createApp } from './server.js';
 import { openStore } from './store.js';
 
+const credentials = { name: 'First user', email: 'first@example.test', password: 'test-password' };
+
 test('manual and voice reminders persist, become due, play audio and can be snoozed', async t => {
   const directory = mkdtempSync(join(tmpdir(), 'nudgilo-test-'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
@@ -41,14 +43,25 @@ test('manual and voice reminders persist, become due, play audio and can be snoo
     store.close();
   });
   const url = `http://127.0.0.1:${server.address().port}/api/v1`;
-  const request = (path, method = 'GET', body, auth = true) => {
-    const headers = auth ? { Authorization: 'Bearer test' } : {};
+  let sessionToken;
+  const request = (path, method = 'GET', body, token = sessionToken) => {
+    const headers = token ? { Authorization: `Bearer ${token}` } : {};
     if (body !== undefined) headers['Content-Type'] = 'application/json';
     return fetch(url + path, { method, headers, body: JSON.stringify(body) });
   };
 
   assert.equal((await request('/health', 'GET', undefined, false)).status, 200);
   assert.equal((await request('/reminders', 'GET', undefined, false)).status, 401);
+  assert.equal((await request('/reminders', 'GET', undefined, 'test')).status, 401);
+  const registered = await request('/auth/sign-up', 'POST', credentials);
+  assert.equal(registered.status, 201);
+  const first = await registered.json();
+  sessionToken = first.token;
+  const otherResponse = await request('/auth/sign-up', 'POST', {
+    ...credentials, email: 'second@example.test',
+  }, null);
+  assert.equal(otherResponse.status, 201);
+  const other = await otherResponse.json();
   const voice = await fetch(url + '/voice/transcribe', {
     method: 'POST', headers: { Authorization: 'Bearer test', 'Content-Type': 'audio/mp4' }, body: 'recording',
   });
@@ -74,6 +87,14 @@ test('manual and voice reminders persist, become due, play audio and can be snoo
   const { reminders: [reminder] } = await saved.json();
   assert.equal(reminder.source, 'voice');
   const path = `/reminders/${reminder.id}`;
+  const otherReminders = await request('/reminders', 'GET', undefined, other.token);
+  assert.deepEqual(await otherReminders.json(), { reminders: [] });
+  for (const [target, method, body] of [
+    [path, 'GET'], [path + '/audio', 'GET'],
+    [path, 'PATCH', { status: 'acknowledged' }], [path, 'DELETE'],
+  ]) {
+    assert.equal((await request(target, method, body, other.token)).status, 404);
+  }
   const audioResponses = await Promise.all([request(path + '/audio'), request(path + '/audio')]);
   for (const audio of audioResponses) {
     assert.equal(audio.headers.get('content-type'), 'audio/mpeg');
@@ -82,8 +103,8 @@ test('manual and voice reminders persist, become due, play audio and can be snoo
   assert.equal(generated, 1);
   const reopened = openStore(filename);
   try {
-    assert.deepEqual(reopened.get(reminder.id), reminder);
-    assert.equal(Buffer.from(reopened.audio(reminder.id)).toString(), 'mock mp3');
+    assert.deepEqual(reopened.get(first.account.id, reminder.id), reminder);
+    assert.equal(Buffer.from(reopened.audio(first.account.id, reminder.id)).toString(), 'mock mp3');
   } finally {
     reopened.close();
   }
@@ -104,6 +125,12 @@ test('manual and voice reminders persist, become due, play audio and can be snoo
   assert.equal(restored.nudgeAt, reminder.nudgeAt);
   assert.equal(restored.snoozedUntil, null);
   assert.deepEqual(await due(), [restored]);
+  assert.equal((await request('/auth/sign-out', 'POST', { token: sessionToken })).status, 204);
+  assert.equal((await request('/reminders')).status, 401);
+  const signedIn = await request('/auth/sign-in', 'POST', credentials, null);
+  assert.equal(signedIn.status, 200);
+  sessionToken = (await signedIn.json()).token;
+  assert.deepEqual(await due(), [restored]);
 });
 
 test('rejects repeated or skipped wall times during DST transitions', async t => {
@@ -114,9 +141,10 @@ test('rejects repeated or skipped wall times during DST transitions', async t =>
     await new Promise(resolve => server.close(resolve));
     store.close();
   });
+  const { token } = await store.accounts.register(credentials);
   for (const localDateTime of ['2029-03-11T02:30', '2029-11-04T01:30']) {
     const response = await fetch(`http://127.0.0.1:${server.address().port}/api/v1/reminders`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({ title: 'Call Mom', timeZone: 'America/New_York', localDateTime }),
     });
     assert.equal(response.status, 422);
@@ -152,8 +180,9 @@ test('a 10 AM office command remains one alarm and speaks the whole packing list
     await new Promise(resolve => server.close(resolve));
     store.close();
   });
+  const { token } = await store.accounts.register(credentials);
   const post = (path, input) => fetch(`http://127.0.0.1:${server.address().port}/api/v1${path}`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input),
+    method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify(input),
   });
   const parsed = await post('/voice/parse', {
     command: 'At 10 AM I have to go to the office. Remind me to pick up my charger, earphones and lunch.',
