@@ -136,6 +136,22 @@ export function createApp({ store, token, ai = createOpenAI(), clock = () => new
         throw new HttpError(401, 'A valid bearer token is required.');
       }
 
+      if (method === 'POST' && path === `${api}/auth/sign-up`) {
+        return json(response, 201, await store.accounts.register(await readJson(request)));
+      }
+      if (method === 'POST' && path === `${api}/auth/sign-in`) {
+        return json(response, 200, await store.accounts.signIn(await readJson(request)));
+      }
+      if (method === 'POST' && path === `${api}/auth/sign-out`) {
+        const { token: sessionToken } = await readJson(request);
+        if (typeof sessionToken !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(sessionToken)) {
+          throw new HttpError(422, 'A session token is required.');
+        }
+        store.accounts.signOut(sessionToken);
+        response.writeHead(204);
+        return response.end();
+      }
+
       if (method === 'GET' && (path === `${api}/reminders` || path === `${api}/reminders/due`)) {
         const dueAt = path.endsWith('/due') ? clock().toISOString() : undefined;
         return json(response, 200, { reminders: store.list(dueAt) });

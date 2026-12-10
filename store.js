@@ -1,6 +1,7 @@
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { createAccounts } from './accounts.js';
 
 export function openStore(path) {
   if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
@@ -26,6 +27,7 @@ export function openStore(path) {
   }
 
   return {
+    accounts: createAccounts(db),
     get,
     list(dueAt) {
       const rows = dueAt
