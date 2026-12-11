@@ -47,11 +47,12 @@ leadMinutes is 0, and spokenText is "It's time to go to the office. Remember to 
 earphones, and lunch."`;
 
 export function createOpenAI(env = process.env, fetcher = fetch) {
-  const useGroq = Boolean(env.GROQ_API_KEY);
+  const useKryvo = Boolean(env.KRYVO_API_KEY);
+  const kryvoBaseUrl = (env.KRYVO_BASE_URL || 'https://kryvo.devmindaptix.com/api/v1').replace(/\/+$/, '');
 
-  async function request(path, payload, groq = useGroq) {
-    const key = groq ? env.GROQ_API_KEY : env.OPENAI_API_KEY;
-    const baseUrl = groq ? "https://api.groq.com/openai/v1" : "https://api.openai.com/v1";
+  async function request(path, payload, kryvo = useKryvo) {
+    const key = kryvo ? env.KRYVO_API_KEY : env.OPENAI_API_KEY;
+    const baseUrl = kryvo ? kryvoBaseUrl : 'https://api.openai.com/v1';
     if (!key) throw new HttpError(503, 'AI is unavailable until the server API key is configured.');
     const multipart = payload instanceof FormData;
     let response;
@@ -102,16 +103,16 @@ export function createOpenAI(env = process.env, fetcher = fetch) {
         body.append('model_id', env.ELEVENLABS_TRANSCRIBE_MODEL || 'scribe_v3');
         return (await (await elevenLabs('speech-to-text', body)).json()).text;
       }
-      body.append('model', useGroq
-        ? env.GROQ_TRANSCRIBE_MODEL || 'whisper-large-v3-turbo'
+      body.append('model', useKryvo
+        ? env.KRYVO_TRANSCRIBE_MODEL || 'whisper-large-v3-turbo'
         : env.OPENAI_TRANSCRIBE_MODEL || 'gpt-4o-mini-transcribe');
       const result = await (await request('audio/transcriptions', body)).json();
       return result.text;
     },
     async parse(command, timeZone, nowLocal) {
       const result = await (await request('chat/completions', {
-        model: useGroq
-          ? env.GROQ_PARSE_MODEL || 'openai/gpt-oss-20b'
+        model: useKryvo
+          ? env.KRYVO_PARSE_MODEL || 'kryvo'
           : env.OPENAI_PARSE_MODEL || 'gpt-4o-mini',
         messages: [
           { role: 'system', content: instructions },
