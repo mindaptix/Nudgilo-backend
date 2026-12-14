@@ -51,6 +51,7 @@ export function createOpenAI(env = process.env, fetcher = fetch) {
   const kryvoBaseUrl = (env.KRYVO_BASE_URL || 'https://kryvo.devmindaptix.com/api/v1').replace(/\/+$/, '');
 
   async function request(path, payload, kryvo = useKryvo) {
+    const provider = kryvo ? 'Kryvo' : 'OpenAI';
     const key = kryvo ? env.KRYVO_API_KEY : env.OPENAI_API_KEY;
     const baseUrl = kryvo ? kryvoBaseUrl : 'https://api.openai.com/v1';
     if (!key) throw new HttpError(503, 'AI is unavailable until the server API key is configured.');
@@ -66,10 +67,12 @@ export function createOpenAI(env = process.env, fetcher = fetch) {
         body: multipart ? payload : JSON.stringify(payload),
         signal: AbortSignal.timeout(30_000),
       });
-    } catch {
+    } catch (error) {
+      console.warn('AI request failed', { provider, path, error: error?.name });
       throw new HttpError(502, 'Could not reach the AI service. Try again.');
     }
     if (!response.ok) {
+      console.warn('AI provider rejected request', { provider, path, status: response.status });
       await response.body?.cancel();
       throw new HttpError(response.status === 429 ? 503 : 502, 'The AI service could not process this request.');
     }
@@ -110,7 +113,7 @@ export function createOpenAI(env = process.env, fetcher = fetch) {
       return result.text;
     },
     async parse(command, timeZone, nowLocal) {
-      const result = await (await request('chat/completions', {
+      const response = await request('chat/completions', {
         model: useKryvo
           ? env.KRYVO_PARSE_MODEL || 'kryvo'
           : env.OPENAI_PARSE_MODEL || 'gpt-4o-mini',
@@ -122,10 +125,14 @@ export function createOpenAI(env = process.env, fetcher = fetch) {
           type: 'json_schema',
           json_schema: { name: 'reminder_command', strict: true, schema },
         },
-      })).json();
+      });
       try {
+        const result = await response.json();
         return JSON.parse(result.choices[0].message.content);
       } catch {
+        console.warn('AI provider returned an unreadable reminder response', {
+          provider: useKryvo ? 'Kryvo' : 'OpenAI',
+        });
         throw new HttpError(502, 'The AI could not interpret this command. Try rephrasing it.');
       }
     },

@@ -39,6 +39,11 @@ test('explicit reminder time works without AI and a past time asks for clarifica
   const { reminders: [backpack] } = await second.json();
   assert.equal(backpack.eventAt, '2026-12-14T11:22:00.000Z');
   assert.equal(backpack.title, 'picking backpack');
+  const conversational = await parse('Remind me to drink water tomorrow at 10 AM');
+  assert.equal(conversational.status, 200);
+  const { reminders: [water] } = await conversational.json();
+  assert.equal(water.title, 'drink water');
+  assert.equal(water.localDateTime, '2026-12-15T10:00');
   now = new Date('2026-12-14T11:23:00Z');
   const expired = await parse(timeFirst);
   assert.equal(expired.status, 200);

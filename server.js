@@ -73,9 +73,10 @@ function schedule(input, timeZone, source, now) {
 function parseExplicitReminder(command, formatter, now) {
   const dayFirst = /^set (?:a )?reminder for (?<day>today|tomorrow)(?: at)? (?<hour>1[0-2]|[1-9]):(?<minutes>[0-5][0-9])\s*(?<period>[ap])\.?m\.? for (?<task>[\p{L}\p{M} ]{1,160})$/iu;
   const timeFirst = /^set (?:a )?reminder (?:of |for |at )?(?<hour>1[0-2]|[1-9]):(?<minutes>[0-5][0-9])\s*(?<period>[ap])\.?m\.? for (?<task>[\p{L}\p{M} ]{1,160}?) (?:for )?(?<day>today|tomorrow)$/iu;
-  const match = dayFirst.exec(command) ?? timeFirst.exec(command);
+  const conversational = /^remind me to (?<task>[\p{L}\p{M} ]{1,160}?) (?<day>today|tomorrow) at (?<hour>1[0-2]|[1-9])(?::(?<minutes>[0-5][0-9]))?\s*(?<period>[ap])\.?m\.?$/iu;
+  const match = dayFirst.exec(command) ?? timeFirst.exec(command) ?? conversational.exec(command);
   if (!match) return null;
-  const { day, hour, minutes, period, task } = match.groups;
+  const { day, hour, minutes = '00', period, task } = match.groups;
   const title = task.trim();
   if (!title || /\b(?:at|before|after|every|daily|weekly|tomorrow|today|am|pm|o'clock)\b/i.test(title)) return null;
 
@@ -207,6 +208,9 @@ export function createApp({ store, token, ai = createOpenAI(), clock = () => new
           return json(response, 200, { clarification: result.clarification, reminders: [] });
         }
         if (!Array.isArray(result?.reminders) || result.reminders.length < 1 || result.reminders.length > 10) {
+          console.warn('Reminder parser returned an unusable draft', {
+            reminderCount: Array.isArray(result?.reminders) ? result.reminders.length : null,
+          });
           throw new HttpError(502, 'The AI returned an invalid reminder draft. Try rephrasing the command.');
         }
         const now = clock();
