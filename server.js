@@ -4,7 +4,7 @@ import { createServer } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { createCallSignaling } from './calls.js';
 import { createOpenAI } from './openai.js';
-import { HttpError, localTime, makeReminder, requiredText, timeFormatter } from './reminders.js';
+import { HttpError, localTime, makeReminder, requiredText, resolveLocalTime, timeFormatter } from './reminders.js';
 import { openStore } from './store.js';
 
 const api = '/api/v1';
@@ -67,6 +67,24 @@ async function readJson(request) {
 
 function schedule(input, timeZone, source, now) {
   return makeReminder(object(input), { formatter: timeFormatter(timeZone), timeZone, source, now });
+}
+
+// Handle explicit one-off times without relying on a provider-generated draft.
+function parseExplicitReminder(command, formatter, now) {
+  const match = /^set (?:a )?reminder for (today|tomorrow)(?: at)? (1[0-2]|[1-9]):([0-5][0-9])\s*([ap])\.?m\.? for ([\p{L}\p{M} ]{1,160})$/iu.exec(command);
+  if (!match) return null;
+  const [, day, hour, minutes, period, task] = match;
+  const title = task.trim();
+  if (!title || /\b(?:at|before|after|every|daily|weekly|tomorrow|today|am|pm|o'clock)\b/i.test(title)) return null;
+
+  const date = new Date(localTime(formatter, now).slice(0, 10) + 'T00:00:00Z');
+  if (day.toLowerCase() === 'tomorrow') date.setUTCDate(date.getUTCDate() + 1);
+  const hours = String(Number(hour) % 12 + (period.toLowerCase() === 'p' ? 12 : 0)).padStart(2, '0');
+  const localDateTime = `${date.toISOString().slice(0, 10)}T${hours}:${minutes}`;
+  if (resolveLocalTime(localDateTime, formatter) <= now) {
+    return { clarification: 'That time has already passed. What day and time should I remind you?', reminders: [] };
+  }
+  return { clarification: null, reminders: [{ title, localDateTime }] };
 }
 
 function changeStatus(reminder, input, now) {
@@ -180,7 +198,9 @@ export function createApp({ store, token, ai = createOpenAI(), clock = () => new
         const input = await readJson(request);
         const command = requiredText(input.command, 'Command', 2000);
         const formatter = timeFormatter(input.timeZone);
-        const result = await ai.parse(command, input.timeZone, localTime(formatter, clock()));
+        const parsedAt = clock();
+        const result = parseExplicitReminder(command, formatter, parsedAt)
+          ?? await ai.parse(command, input.timeZone, localTime(formatter, parsedAt));
         if (typeof result?.clarification === 'string' && result.clarification.trim()) {
           return json(response, 200, { clarification: result.clarification, reminders: [] });
         }

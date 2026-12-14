@@ -8,6 +8,39 @@ import { openStore } from './store.js';
 
 const credentials = { name: 'First user', email: 'first@example.test', password: 'test-password' };
 
+test('explicit reminder time works without AI and a past time asks for clarification', async t => {
+  const store = openStore(':memory:');
+  let now = new Date('2026-12-14T11:15:00Z');
+  const server = createApp({
+    store, clock: () => now,
+    ai: { parse() { assert.fail('Explicit reminder should not call the AI provider'); } },
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => {
+    await new Promise(resolve => server.close(resolve));
+    store.close();
+  });
+  const parse = () => fetch(`http://127.0.0.1:${server.address().port}/api/v1/voice/parse`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      command: 'set a reminder for today 4:50 p.m. for bag pack',
+      timeZone: 'Asia/Kolkata',
+    }),
+  });
+  const future = await parse();
+  assert.equal(future.status, 200);
+  const { reminders: [reminder] } = await future.json();
+  assert.equal(reminder.eventAt, '2026-12-14T11:20:00.000Z');
+  assert.equal(reminder.title, 'bag pack');
+  now = new Date('2026-12-14T11:21:00Z');
+  const expired = await parse();
+  assert.equal(expired.status, 200);
+  const result = await expired.json();
+  assert.match(result.clarification, /already passed/);
+  assert.deepEqual(result.reminders, []);
+});
+
 test('manual and voice reminders persist, become due, play audio and can be snoozed', async t => {
   const directory = mkdtempSync(join(tmpdir(), 'nudgilo-test-'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
