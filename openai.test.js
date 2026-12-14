@@ -15,7 +15,7 @@ test('createOpenAI routes parse requests to Kryvo when KRYVO_API_KEY is set', as
             clarification: null,
             reminders: [{
               title: 'Call Mom',
-              category: 'personal',
+              category: 'work',
               localDateTime: '2030-05-10T18:30',
               leadMinutes: 0,
               items: [],
@@ -34,6 +34,9 @@ test('createOpenAI routes parse requests to Kryvo when KRYVO_API_KEY is set', as
   assert.equal(capturedInit.headers.Authorization, 'Bearer kryvo_test_key');
   const body = JSON.parse(capturedInit.body);
   assert.equal(body.model, 'kryvo');
+  assert.match(body.messages[0].content, /two top-level keys: "clarification" and "reminders"/);
+  assert.match(body.messages[0].content, /"clarification":"What time should I remind you\?","reminders":\[\]/);
   assert.equal(result.clarification, null);
   assert.equal(result.reminders[0].title, 'Call Mom');
+  assert.equal(result.reminders[0].category, 'personal');
 });
