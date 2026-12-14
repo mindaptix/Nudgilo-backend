@@ -20,21 +20,27 @@ test('explicit reminder time works without AI and a past time asks for clarifica
     await new Promise(resolve => server.close(resolve));
     store.close();
   });
-  const parse = () => fetch(`http://127.0.0.1:${server.address().port}/api/v1/voice/parse`, {
+  const parse = (command) => fetch(`http://127.0.0.1:${server.address().port}/api/v1/voice/parse`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
-      command: 'set a reminder for today 4:50 p.m. for bag pack',
+      command,
       timeZone: 'Asia/Kolkata',
     }),
   });
-  const future = await parse();
+  const future = await parse('set a reminder for today 4:50 p.m. for bag pack');
   assert.equal(future.status, 200);
   const { reminders: [reminder] } = await future.json();
   assert.equal(reminder.eventAt, '2026-12-14T11:20:00.000Z');
   assert.equal(reminder.title, 'bag pack');
-  now = new Date('2026-12-14T11:21:00Z');
-  const expired = await parse();
+  const timeFirst = 'set a reminder of 4:52 p.m. for picking backpack for today';
+  const second = await parse(timeFirst);
+  assert.equal(second.status, 200);
+  const { reminders: [backpack] } = await second.json();
+  assert.equal(backpack.eventAt, '2026-12-14T11:22:00.000Z');
+  assert.equal(backpack.title, 'picking backpack');
+  now = new Date('2026-12-14T11:23:00Z');
+  const expired = await parse(timeFirst);
   assert.equal(expired.status, 200);
   const result = await expired.json();
   assert.match(result.clarification, /already passed/);

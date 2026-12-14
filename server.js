@@ -71,9 +71,11 @@ function schedule(input, timeZone, source, now) {
 
 // Handle explicit one-off times without relying on a provider-generated draft.
 function parseExplicitReminder(command, formatter, now) {
-  const match = /^set (?:a )?reminder for (today|tomorrow)(?: at)? (1[0-2]|[1-9]):([0-5][0-9])\s*([ap])\.?m\.? for ([\p{L}\p{M} ]{1,160})$/iu.exec(command);
+  const dayFirst = /^set (?:a )?reminder for (?<day>today|tomorrow)(?: at)? (?<hour>1[0-2]|[1-9]):(?<minutes>[0-5][0-9])\s*(?<period>[ap])\.?m\.? for (?<task>[\p{L}\p{M} ]{1,160})$/iu;
+  const timeFirst = /^set (?:a )?reminder (?:of |for |at )?(?<hour>1[0-2]|[1-9]):(?<minutes>[0-5][0-9])\s*(?<period>[ap])\.?m\.? for (?<task>[\p{L}\p{M} ]{1,160}?) (?:for )?(?<day>today|tomorrow)$/iu;
+  const match = dayFirst.exec(command) ?? timeFirst.exec(command);
   if (!match) return null;
-  const [, day, hour, minutes, period, task] = match;
+  const { day, hour, minutes, period, task } = match.groups;
   const title = task.trim();
   if (!title || /\b(?:at|before|after|every|daily|weekly|tomorrow|today|am|pm|o'clock)\b/i.test(title)) return null;
 
