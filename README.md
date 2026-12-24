@@ -28,7 +28,8 @@ All routes use the `/api/v1` prefix.
 | `PATCH /reminders/:id` | Set `status` to `upcoming`, `acknowledged`, `done`, `missed`, or `snoozed`. For snooze, include `snoozeMinutes` |
 | `DELETE /reminders/:id` | Delete a reminder and its cached audio |
 | `POST /voice/transcribe` | Upload up to 10 MiB of raw M4A, MP3, WAV, WebM, or Ogg audio with its audio Content-Type. Returns `transcript` |
-| `POST /voice/parse` | Send JSON with `command` and `timeZone`. Returns reminder drafts or a clarification |
+| `POST /voice/parse` | Send JSON with `command` and `timeZone`. Returns reminder drafts or a clarification. With `supportsRepeat: true`, drafts include `schedule` (`once`, `weekdays`, `weekends`, `allDays`, `custom`) and ISO `daysOfWeek` |
+| `POST /auth/delete-account` | Send `email` and `password`. Permanently deletes the account with its sessions and reminders |
 | `GET /reminders/:id/audio` | Generate and cache an MP3 for a saved voice reminder, or retrieve the cached MP3 |
 
 ### Create a spoken reminder

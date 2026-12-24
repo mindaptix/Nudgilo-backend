@@ -1,4 +1,4 @@
-import { categories, HttpError } from './reminders.js';
+import { categories, HttpError, schedules } from './reminders.js';
 
 const text = { type: 'string' };
 const schema = {
@@ -53,6 +53,29 @@ For example, for "At 10 AM I have to go to the office. Remind me to pick up my c
 earphones and lunch", the title is "Go to the office", items are ["charger", "earphones", "lunch"],
 leadMinutes is 0, and spokenText is "It's time to go to the office. Remember to take your charger,
 earphones, and lunch."`;
+
+// Clients that can save repeating reminders opt in. Older app versions keep the one-off contract.
+const repeatSchema = structuredClone(schema);
+const repeatItem = repeatSchema.properties.reminders.items;
+repeatItem.properties.schedule = { type: 'string', enum: schedules };
+repeatItem.properties.daysOfWeek = { type: 'array', items: { type: 'integer' } };
+repeatItem.required.push('schedule', 'daysOfWeek');
+
+const oneOffRule = `If any part is unclear or requests recurrence, ask for a complete, one-off schedule and save nothing.`;
+const repeatInstructions = instructions
+  .replace('Extract one-off reminders', 'Extract one-off and weekly repeating reminders')
+  .replace('"leadMinutes", "items", and "spokenText".', '"leadMinutes", "items", "spokenText", "schedule", and "daysOfWeek".')
+  .replace('Remember your charger."}]}', 'Remember your charger.","schedule":"once","daysOfWeek":[]}]}')
+  .replace(oneOffRule, `If any part is unclear, ask for the missing detail and save nothing.
+Set "schedule" to "once" with an empty "daysOfWeek" unless the user asks for repetition. For a repeating
+reminder use "allDays" for every day (such as "daily", "roz", "har din"), "weekdays" for Monday to Friday,
+"weekends" for Saturday and Sunday, or "custom" for any other set of days (such as "every Monday and
+Wednesday" or "har somvar"). Set "daysOfWeek" to the ISO weekday numbers, Monday 1 to Sunday 7.
+For a repeating reminder, localDateTime is the next occurrence at the requested time. Do not ask for a date.
+Use morning or evening context, such as "subah" or "raat", to choose AM or PM. For a repeating time without
+that context, such as "roz 8 baje", ask whether it is AM or PM.
+Only weekly patterns are supported. For monthly, yearly, hourly or every-other-day repetition, say in the
+clarification that only repetition on days of the week is available, and return an empty reminders list.`);
 
 export function createOpenAI(env = process.env, fetcher = fetch) {
   const useKryvo = Boolean(env.KRYVO_API_KEY);
@@ -120,18 +143,18 @@ export function createOpenAI(env = process.env, fetcher = fetch) {
       const result = await (await request('audio/transcriptions', body)).json();
       return result.text;
     },
-    async parse(command, timeZone, nowLocal) {
+    async parse(command, timeZone, nowLocal, { repeat = false } = {}) {
       const response = await request('chat/completions', {
         model: useKryvo
           ? env.KRYVO_PARSE_MODEL || 'kryvo'
           : env.OPENAI_PARSE_MODEL || 'gpt-4o-mini',
         messages: [
-          { role: 'system', content: instructions },
+          { role: 'system', content: repeat ? repeatInstructions : instructions },
           { role: 'user', content: JSON.stringify({ command, timeZone, nowLocal }) },
         ],
         response_format: {
           type: 'json_schema',
-          json_schema: { name: 'reminder_command', strict: true, schema },
+          json_schema: { name: 'reminder_command', strict: true, schema: repeat ? repeatSchema : schema },
         },
       });
       try {

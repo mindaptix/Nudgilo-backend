@@ -4,7 +4,9 @@ import { createServer } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { createCallSignaling } from './calls.js';
 import { createOpenAI } from './openai.js';
-import { HttpError, localTime, makeReminder, requiredText, resolveLocalTime, timeFormatter } from './reminders.js';
+import {
+  firstOccurrence, HttpError, localTime, makeReminder, normalizeSchedule, requiredText, resolveLocalTime, timeFormatter,
+} from './reminders.js';
 import { openStore } from './store.js';
 
 const api = '/api/v1';
@@ -78,7 +80,7 @@ function parseExplicitReminder(command, formatter, now) {
   if (!match) return null;
   const { day, hour, minutes = '00', period, task } = match.groups;
   const title = task.trim();
-  if (!title || /\b(?:at|before|after|every|daily|weekly|tomorrow|today|am|pm|o'clock)\b/i.test(title)) return null;
+  if (!title || /\b(?:at|before|after|every|daily|weekly|weekdays?|weekends?|roz|rozana|har|tomorrow|today|am|pm|o'clock)\b/i.test(title)) return null;
 
   const date = new Date(localTime(formatter, now).slice(0, 10) + 'T00:00:00Z');
   if (day.toLowerCase() === 'tomorrow') date.setUTCDate(date.getUTCDate() + 1);
@@ -168,6 +170,12 @@ export function createApp({ store, token, ai = createOpenAI(), clock = () => new
         return response.end();
       }
 
+      if (method === 'POST' && path === `${api}/auth/delete-account`) {
+        await store.accounts.remove(await readJson(request));
+        response.writeHead(204);
+        return response.end();
+      }
+
       const authorization = request.headers.authorization ?? '';
       const session = /^Bearer ([A-Za-z0-9_-]{43})$/i.exec(authorization);
       const accountId = session ? store.accounts.accountIdForToken(session[1]) : null;
@@ -201,9 +209,10 @@ export function createApp({ store, token, ai = createOpenAI(), clock = () => new
         const input = await readJson(request);
         const command = requiredText(input.command, 'Command', 2000);
         const formatter = timeFormatter(input.timeZone);
+        const repeat = input.supportsRepeat === true;
         const parsedAt = clock();
         const result = parseExplicitReminder(command, formatter, parsedAt)
-          ?? await ai.parse(command, input.timeZone, localTime(formatter, parsedAt));
+          ?? await ai.parse(command, input.timeZone, localTime(formatter, parsedAt), { repeat });
         if (typeof result?.clarification === 'string' && result.clarification.trim()) {
           return json(response, 200, { clarification: result.clarification, reminders: [] });
         }
@@ -215,11 +224,16 @@ export function createApp({ store, token, ai = createOpenAI(), clock = () => new
         }
         const now = clock();
         const reminders = result.reminders.map(entry => {
-          const reminder = schedule(entry, input.timeZone, 'voice', now);
+          const recurrence = normalizeSchedule(repeat ? object(entry) : {});
+          const localDateTime = firstOccurrence(object(entry).localDateTime, {
+            ...recurrence, leadMinutes: entry.leadMinutes, formatter, now,
+          });
+          const reminder = schedule({ ...entry, localDateTime }, input.timeZone, 'voice', now);
           const { eventAt, nudgeAt, title, category, leadMinutes, items, spokenText } = reminder;
           return {
             title, category, leadMinutes, eventAt, nudgeAt, spokenText,
-            localDateTime: entry.localDateTime, items: items.map(item => item.label),
+            localDateTime, items: items.map(item => item.label),
+            ...(repeat ? recurrence : {}),
           };
         });
         return json(response, 200, { clarification: null, timeZone: input.timeZone, reminders });

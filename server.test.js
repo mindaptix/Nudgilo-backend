@@ -251,3 +251,72 @@ test('a 10 AM office command remains one alarm and speaks the whole packing list
   const { reminders: [fallback] } = await missingItems.json();
   assert.equal(fallback.spokenText, 'Reminder: Go to the office. Checklist: charger, earphones, lunch.');
 });
+
+async function start(t, options) {
+  const store = openStore(':memory:');
+  const server = createApp({ store, ...options });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => {
+    await new Promise(resolve => server.close(resolve));
+    store.close();
+  });
+  const post = (path, input, token) => fetch(`http://127.0.0.1:${server.address().port}/api/v1${path}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+    body: JSON.stringify(input),
+  });
+  return { store, post };
+}
+
+test('deleting an account needs its password and removes only its data', async t => {
+  const { store, post } = await start(t, { clock: () => new Date('2030-05-10T04:00:00Z') });
+  const first = await store.accounts.register(credentials);
+  const other = await store.accounts.register({ ...credentials, email: 'second@example.test' });
+  const entry = { title: 'Call Mom', timeZone: 'Asia/Kolkata', localDateTime: '2030-05-10T10:00' };
+  for (const { token } of [first, other]) assert.equal((await post('/reminders', entry, token)).status, 201);
+
+  const { email, password } = credentials;
+  assert.equal((await post('/auth/delete-account', { email, password: 'wrong-password' })).status, 401);
+  assert.equal(store.list(first.account.id).length, 1);
+
+  assert.equal((await post('/auth/delete-account', { email, password })).status, 204);
+  assert.equal(store.accounts.accountIdForToken(first.token), null);
+  assert.deepEqual(store.list(first.account.id), []);
+  assert.equal((await post('/auth/sign-in', { email, password })).status, 401);
+  assert.equal(store.accounts.accountIdForToken(other.token), other.account.id);
+  assert.equal(store.list(other.account.id).length, 1);
+  assert.equal((await post('/auth/sign-up', credentials)).status, 201);
+});
+
+test('voice repeats are returned only to clients that support them', async t => {
+  let entry;
+  const seen = [];
+  const { post } = await start(t, {
+    clock: () => new Date('2030-05-10T04:00:00Z'), // Friday 09:30 in Kolkata
+    ai: { parse: (command, zone, now, options) => (seen.push(options.repeat), { clarification: null, reminders: [entry] }) },
+  });
+  const parse = async (reminder, supportsRepeat = true) => {
+    entry = { title: 'Dawai', leadMinutes: 0, ...reminder };
+    const response = await post('/voice/parse', { command: 'Roz 8 baje dawai', timeZone: 'Asia/Kolkata', supportsRepeat });
+    return { status: response.status, reminder: (await response.json()).reminders?.[0] };
+  };
+
+  // 08:00 has passed today, so a daily reminder starts tomorrow.
+  const daily = await parse({ localDateTime: '2030-05-10T08:00', schedule: 'allDays', daysOfWeek: [] });
+  assert.equal(daily.reminder.localDateTime, '2030-05-11T08:00');
+  assert.equal(daily.reminder.eventAt, '2030-05-11T02:30:00.000Z');
+  assert.deepEqual(daily.reminder.daysOfWeek, [1, 2, 3, 4, 5, 6, 7]);
+
+  const custom = await parse({ localDateTime: '2030-05-10T20:00', schedule: 'custom', daysOfWeek: [3, 1, 3] });
+  assert.equal(custom.reminder.schedule, 'custom');
+  assert.deepEqual(custom.reminder.daysOfWeek, [1, 3]);
+  assert.equal(custom.reminder.localDateTime, '2030-05-13T20:00');
+
+  const named = await parse({ localDateTime: '2030-05-10T20:00', schedule: 'custom', daysOfWeek: [7, 6] });
+  assert.equal(named.reminder.schedule, 'weekends');
+  assert.equal((await parse({ localDateTime: '2030-05-10T20:00', schedule: 'custom', daysOfWeek: [] })).status, 422);
+
+  const legacy = await parse({ localDateTime: '2030-05-10T20:00' }, false);
+  assert.equal('schedule' in legacy.reminder, false);
+  assert.equal(seen.at(-1), false);
+});

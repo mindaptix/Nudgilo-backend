@@ -40,3 +40,23 @@ test('createOpenAI routes parse requests to Kryvo when KRYVO_API_KEY is set', as
   assert.equal(result.reminders[0].title, 'Call Mom');
   assert.equal(result.reminders[0].category, 'personal');
 });
+
+test('parse asks for repeat fields only when the client supports them', async () => {
+  const bodies = [];
+  const ai = createOpenAI({ OPENAI_API_KEY: 'test' }, async (url, init) => {
+    bodies.push(JSON.parse(init.body));
+    return Response.json({ choices: [{ message: { content: '{"clarification":null,"reminders":[]}' } }] });
+  });
+  await ai.parse('Roz 8 baje dawai', 'Asia/Kolkata', '2030-05-10T10:00:00');
+  await ai.parse('Roz 8 baje dawai', 'Asia/Kolkata', '2030-05-10T10:00:00', { repeat: true });
+  const [oneOff, repeat] = bodies.map(body => ({
+    prompt: body.messages[0].content,
+    required: body.response_format.json_schema.schema.properties.reminders.items.required,
+  }));
+  assert.match(oneOff.prompt, /requests recurrence, ask for a complete, one-off schedule/);
+  assert.equal(oneOff.required.includes('schedule'), false);
+  assert.doesNotMatch(repeat.prompt, /one-off schedule/);
+  assert.match(repeat.prompt, /"schedule":"once","daysOfWeek":\[\]/);
+  assert.match(repeat.prompt, /"spokenText", "schedule", and "daysOfWeek"/);
+  assert.deepEqual(repeat.required.slice(-2), ['schedule', 'daysOfWeek']);
+});

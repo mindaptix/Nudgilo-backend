@@ -70,6 +70,17 @@ export function createAccounts(db) {
     return { email, password };
   }
 
+  // Checks the password and returns the account, or throws the same error for
+  // an unknown email and a wrong password.
+  async function verify(input) {
+    const { email, password } = credentials(input, false);
+    const account = db.prepare('SELECT * FROM accounts WHERE email = ?').get(email);
+    const key = await passwordKey(password, account?.salt ?? dummySalt, email);
+    const expected = account ? Buffer.from(account.password_hash, 'hex') : Buffer.alloc(64);
+    if (!timingSafeEqual(key, expected) || !account) throw invalidCredentials();
+    return account;
+  }
+
   return {
     async register(input) {
       const { email, password } = credentials(input, true);
@@ -86,12 +97,22 @@ export function createAccounts(db) {
     },
 
     async signIn(input) {
-      const { email, password } = credentials(input, false);
-      const account = db.prepare('SELECT * FROM accounts WHERE email = ?').get(email);
-      const key = await passwordKey(password, account?.salt ?? dummySalt, email);
-      const expected = account ? Buffer.from(account.password_hash, 'hex') : Buffer.alloc(64);
-      if (!timingSafeEqual(key, expected) || !account) throw invalidCredentials();
-      return session(account);
+      return session(await verify(input));
+    },
+
+    // Permanently removes the account with its sessions, reminders, and audio.
+    async remove(input) {
+      const { id } = await verify(input);
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        db.prepare('DELETE FROM reminders WHERE account_id = ?').run(id);
+        db.prepare('DELETE FROM account_sessions WHERE account_id = ?').run(id);
+        db.prepare('DELETE FROM accounts WHERE id = ?').run(id);
+        db.exec('COMMIT');
+      } catch (error) {
+        db.exec('ROLLBACK');
+        throw error;
+      }
     },
 
     accountIdForToken(token) {

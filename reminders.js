@@ -58,6 +58,50 @@ export function resolveLocalTime(value, formatter) {
   return matches[0];
 }
 
+const scheduleDays = {
+  once: [],
+  weekdays: [1, 2, 3, 4, 5],
+  weekends: [6, 7],
+  allDays: [1, 2, 3, 4, 5, 6, 7],
+};
+export const schedules = [...Object.keys(scheduleDays), 'custom'];
+
+// Returns the named schedule and its ISO weekdays (Monday = 1 .. Sunday = 7).
+export function normalizeSchedule({ schedule = 'once', daysOfWeek }) {
+  if (schedule !== 'custom') {
+    if (!Object.hasOwn(scheduleDays, schedule)) throw new HttpError(422, 'Choose a valid repeat schedule.');
+    return { schedule, daysOfWeek: scheduleDays[schedule] };
+  }
+  if (!Array.isArray(daysOfWeek) || !daysOfWeek.length ||
+      !daysOfWeek.every(day => Number.isInteger(day) && day >= 1 && day <= 7)) {
+    throw new HttpError(422, 'Choose the days to repeat on.');
+  }
+  const days = [...new Set(daysOfWeek)].sort();
+  const named = Object.keys(scheduleDays).find(name => String(scheduleDays[name]) === String(days));
+  return { schedule: named ?? 'custom', daysOfWeek: days };
+}
+
+// Moves a repeating reminder to its first occurrence that can still alert.
+export function firstOccurrence(localDateTime, { daysOfWeek, leadMinutes = 0, formatter, now }) {
+  if (!daysOfWeek.length) return localDateTime;
+  const start = new Date(`${localDateTime}:00Z`);
+  if (!Number.isFinite(+start)) return localDateTime;
+  const today = new Date(`${localTime(formatter, now).slice(0, 10)}T00:00:00Z`);
+  if (start < today) start.setTime(+today + (+start % 86_400_000));
+  for (let offset = 0; offset < 15; offset++) {
+    const candidate = new Date(+start + offset * 86_400_000);
+    if (!daysOfWeek.includes(candidate.getUTCDay() || 7)) continue;
+    const local = candidate.toISOString().slice(0, 16);
+    try {
+      if (+resolveLocalTime(local, formatter) - leadMinutes * 60_000 > +now) return local;
+    } catch (error) {
+      // A clock change skips or repeats this time on this day, so use the next one.
+      if (!(error instanceof HttpError)) throw error;
+    }
+  }
+  return localDateTime;
+}
+
 export function makeReminder(input, { formatter, timeZone, source, now }) {
   const title = requiredText(input.title, 'Title', 160);
   const category = input.category ?? 'personal';
