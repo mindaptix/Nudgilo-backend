@@ -44,6 +44,11 @@ language and return an empty reminders list. For example, bare "10 and 12" needs
 and date unless the command supplies that context. For a complete explicit time with no date,
 use today if the alert time is still in the future, otherwise ask for the date. Do not silently move a past alert.
 If any part is unclear or requests recurrence, ask for a complete, one-off schedule and save nothing.
+If the input includes "knownTime", it is the 24-hour time already read from the command. Use it for the
+event, and do not ask about AM or PM. If the input includes "knownRepeat", it is the repetition already
+read from the command. In Hindi and Hinglish, "subah" means AM, "dopahar" and "shaam" mean PM, "raat"
+means PM from 7 to 11 and AM from 12 to 4, "baje" means o'clock, "aaj" means today, and "kal" means
+tomorrow for a reminder.
 Return at most ten reminders. When one time applies to an activity and a list of items to take
 or actions to perform, keep them in a single reminder. Put each item in the items array
 in the user's order, even if they did not say "checklist". Do not add any items.
@@ -143,14 +148,14 @@ export function createOpenAI(env = process.env, fetcher = fetch) {
       const result = await (await request('audio/transcriptions', body)).json();
       return result.text;
     },
-    async parse(command, timeZone, nowLocal, { repeat = false } = {}) {
+    async parse(command, timeZone, nowLocal, { repeat = false, knownTime, knownRepeat } = {}) {
       const response = await request('chat/completions', {
         model: useKryvo
           ? env.KRYVO_PARSE_MODEL || 'kryvo'
           : env.OPENAI_PARSE_MODEL || 'gpt-4o-mini',
         messages: [
           { role: 'system', content: repeat ? repeatInstructions : instructions },
-          { role: 'user', content: JSON.stringify({ command, timeZone, nowLocal }) },
+          { role: 'user', content: JSON.stringify({ command, timeZone, nowLocal, knownTime, knownRepeat }) },
         ],
         response_format: {
           type: 'json_schema',

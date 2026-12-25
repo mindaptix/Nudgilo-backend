@@ -297,7 +297,7 @@ test('voice repeats are returned only to clients that support them', async t => 
   });
   const parse = async (reminder, supportsRepeat = true) => {
     entry = { title: 'Dawai', leadMinutes: 0, ...reminder };
-    const response = await post('/voice/parse', { command: 'Roz 8 baje dawai', timeZone: 'Asia/Kolkata', supportsRepeat });
+    const response = await post('/voice/parse', { command: 'Dawai ka schedule', timeZone: 'Asia/Kolkata', supportsRepeat });
     return { status: response.status, reminder: (await response.json()).reminders?.[0] };
   };
 
@@ -315,6 +315,14 @@ test('voice repeats are returned only to clients that support them', async t => 
   const named = await parse({ localDateTime: '2030-05-10T20:00', schedule: 'custom', daysOfWeek: [7, 6] });
   assert.equal(named.reminder.schedule, 'weekends');
   assert.equal((await parse({ localDateTime: '2030-05-10T20:00', schedule: 'custom', daysOfWeek: [] })).status, 422);
+
+  const direct = await post('/voice/parse', {
+    command: 'Har Monday aur Wednesday shaam 6 baje gym', timeZone: 'Asia/Kolkata', supportsRepeat: true,
+  });
+  const { reminders: [gym] } = await direct.json();
+  assert.equal(seen.length, 4); // The AI was not needed.
+  assert.equal(gym.localDateTime, '2030-05-13T18:00');
+  assert.deepEqual([gym.title, gym.schedule, gym.daysOfWeek], ['Gym', 'custom', [1, 3]]);
 
   const legacy = await parse({ localDateTime: '2030-05-10T20:00' }, false);
   assert.equal('schedule' in legacy.reminder, false);
