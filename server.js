@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { createCallSignaling } from './calls.js';
-import { parseRepeat, readCommand } from './commands.js';
+import { parseCommand, readCommand } from './commands.js';
 import { createOpenAI } from './openai.js';
 import {
   firstOccurrence, HttpError, localTime, makeReminder, normalizeSchedule, requiredText, resolveLocalTime, timeFormatter,
@@ -215,7 +215,7 @@ export function createApp({ store, token, ai = createOpenAI(), clock = () => new
         const nowLocal = localTime(formatter, parsedAt);
         const known = readCommand(command);
         const result = parseExplicitReminder(command, formatter, parsedAt)
-          ?? (repeat ? parseRepeat(known, nowLocal.slice(0, 10)) : null)
+          ?? parseCommand(known, nowLocal, { allowRepeat: repeat })
           ?? await ai.parse(command, input.timeZone, nowLocal, {
             repeat, knownTime: known.time, knownRepeat: repeat ? known.repeat : undefined,
           });

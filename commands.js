@@ -32,17 +32,30 @@ const named = [
   ['allDays', word('har\\s+roz|roz\\s+roz|rozaa?na|roz|har\\s+din|every\\s?day|daily|हर\\s+रोज़?|रोज़ाना|रोजाना|रोज़|रोज|हर\\s+दिन')],
 ];
 
+// "kal" can also mean yesterday, but a reminder is always for the future.
+const relativeDay = word('day\\s+after\\s+tomorrow|today|tomorrow|aaj|kal|parson?|आज|कल|परसों');
+const dayOffset = name => (/^(?:today|aaj|आज)$/iu.test(name) ? 0 : /^(?:tomorrow|kal|कल)$/iu.test(name) ? 1 : 2);
+
+const categories = [
+  ['meeting', word('meetings?|मीटिंग')],
+  ['hotel', word('hotel|check\\s?out|होटल')],
+  ['travel', word('bus|train|flight|बस|ट्रेन|फ्लाइट')],
+];
+
 // Words that change the meaning in ways this parser does not handle.
 const uncertain = word(
-  'today|tomorrow|aaj|kal|parso|आज|कल|परसों|other|alternate|second|except|chhod\\S*|chod\\S*|si[vw]a\\S*|not|nahi|mat|नहीं|'
-  + 'month\\S*|mahin\\S*|year\\S*|saal|hours?|hourly|ghant\\S*|minutes?|minat|before|after|pehle|baad|until|till|tak|from|se|starting|'
-  + 'sadhe|saadhe|sa[vw]a|paune|साढ़े|सवा|पौने|महीन\\S*|घंट\\S*|मिनट|पहले|बाद|तक|से|'
+  'today|tonight|tomorrow|aaj|kal|parson?|आज|कल|परसों|next|this|agl[aei]|weeks?|hafte|अगले|हफ्ते|other|alternate|second|except|chhod\\S*|chod\\S*|si[vw]a\\S*|not|nahi|mat|नहीं|'
+  + 'month\\S*|mahin\\S*|year\\S*|saal|hours?|hourly|ghant\\S*|minutes?|minat|before|after|pehle|baad|until|till|tak|from|starting|'
+  + 'sadhe|saadhe|sa[vw]a|paune|साढ़े|सवा|पौने|महीन\\S*|घंट\\S*|मिनट|पहले|बाद|तक|'
   + `har|every|each|हर|then|phir|lekin|but|and|aur|और|ya|or|baje|बजे|am|pm|remind\\S*|yaad|याद|${anyDay}`,
 );
 const requestWords = [
   /^(?:please|hey|ok|mujhe|mujhko|मुझे)\s+/iu,
   /^(?:set|create|add|make)\s+(?:a\s+|an\s+)?(?:reminder|alarm)\s*/iu,
   /^remind\s+me\s*/iu,
+  /^i\s+(?:have|need)\s+to\s+/iu,
+  /^(?:meri|mera|mere|मेरी|मेरा|मेरे)\s+/iu,
+  /\s+(?:hai|hain|है|हैं)$/iu,
   /^(?:to|for|at|ka|ki|ke|ko|का|की|के|को)\s+/iu,
   /\s*(?:please|at|for|on)$/iu,
   /\s*(?:yaad|remind|याद)\s+(?:dila|dilaa|kara|karaa|kar|karwa|दिला|करा|कर)\s*(?:dena|dana|do|na|o|दीजिए|देना|दो|ना)?$/iu,
@@ -86,6 +99,7 @@ export function readCommand(command) {
       rest = rest.replace(new RegExp(`(?:in\\s+the\\s+|at\\s+)?${source}(?:\\s+(?:ko|को|mein|me|में))?(?=\\s|$)`, 'iu'), ' ')
         .replace(/\s+/g, ' ').trim();
     }
+    if (!meridiem && parts[0] === periods[3] && resolved < 5) result.afterMidnight = true;
     if (resolved !== null) result.time = `${pad(resolved)}:${minutes}`;
     else if (!parts.length) result.hour = minutes === '00' ? `${hour}` : `${hour}:${minutes}`;
   }
@@ -101,12 +115,21 @@ export function readCommand(command) {
     for (const _ of take(pattern)) repeats.push({ schedule, daysOfWeek: [] });
   }
   if (repeats.length === 1) result.repeat = repeats[0];
+
+  const days = take(relativeDay);
+  if (days.length === 1) result.dayOffset = dayOffset(days[0][0]);
   return { ...result, rest };
 }
 
-/** Parses a complete repeating command, or returns null to use the AI. */
-export function parseRepeat({ time, hour, repeat, rest }, today) {
-  if (!repeat || (!time && !hour)) return null;
+const ask = clarification => ({ clarification, reminders: [] });
+
+/**
+ * Parses a complete command, or returns null to use the AI.
+ * `nowLocal` is the user's local time. Only some clients can save repeats.
+ */
+export function parseCommand({ time, hour, repeat, rest, dayOffset: offset, afterMidnight }, nowLocal, { allowRepeat }) {
+  if (!time && !hour) return null;
+  if (repeat && (!allowRepeat || offset !== undefined)) return null;
   let title = rest.replace(/^[\s,]+|[\s,]+$/g, '');
   for (let previous; previous !== title;) {
     previous = title;
@@ -114,20 +137,32 @@ export function parseRepeat({ time, hour, repeat, rest }, today) {
   }
   if (!/^[\p{L}\p{M}][\p{L}\p{M}' -]{0,159}$/u.test(title) || title.match(uncertain)) return null;
   if (periods.some(([pattern]) => title.match(pattern))) return null;
+  // "8 baje se" starts a range or a series, unlike "Rahul se milna".
+  if (/^(?:se|से)\s|\s(?:se|से)$/iu.test(title)) return null;
+  const hindi = /[\u0900-\u097f]/u.test(rest);
   if (!time) {
-    const hindi = /[\u0900-\u097f]/u.test(rest);
-    return {
-      clarification: hindi ? `${hour} बजे सुबह या शाम/रात?` : `${hour} baje subah (AM) ya shaam/raat (PM)?`,
-      reminders: [],
-    };
+    return ask(hindi ? `${hour} बजे सुबह या शाम/रात?` : `${hour} baje subah (AM) ya shaam/raat (PM)?`);
+  }
+  let days = offset ?? 0;
+  if (!repeat && afterMidnight) {
+    // "aaj raat 12 baje" is the coming midnight. Which night "kal raat 2 baje" means is unclear.
+    if (days !== 0) return null;
+    if (nowLocal.slice(11, 16) >= '05:00') days = 1;
+  }
+  const date = new Date(`${nowLocal.slice(0, 10)}T00:00:00Z`);
+  date.setUTCDate(date.getUTCDate() + days);
+  const localDateTime = `${date.toISOString().slice(0, 10)}T${time}`;
+  if (!repeat && localDateTime <= nowLocal.slice(0, 16)) {
+    return ask(hindi ? 'यह समय निकल चुका है। किस दिन और किस समय याद दिलाऊँ?'
+      : 'Yeh time nikal chuka hai (that time has already passed). Kis din aur kis time yaad dilaun?');
   }
   const wake = wakeUp.test(title);
   return {
     clarification: null,
     reminders: [{
       title: wake ? 'Wake up' : title[0].toUpperCase() + title.slice(1),
-      category: wake ? 'wake' : 'personal',
-      localDateTime: `${today}T${time}`,
+      category: wake ? 'wake' : categories.find(([, pattern]) => title.match(pattern))?.[0] ?? 'personal',
+      localDateTime,
       ...repeat,
     }],
   };

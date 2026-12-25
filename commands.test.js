@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { parseRepeat, readCommand } from './commands.js';
+import { parseCommand, readCommand } from './commands.js';
 
-const parse = command => parseRepeat(readCommand(command), '2030-05-10');
+// Friday, 10 AM.
+const parse = (command, now = '2030-05-10T10:00:00', allowRepeat = true) =>
+  parseCommand(readCommand(command), now, { allowRepeat });
 const summary = command => {
   const result = parse(command);
   if (!result) return null;
@@ -39,7 +41,13 @@ test('asks for AM or PM only when the command does not say', () => {
 
 test('leaves uncertain commands to the AI', () => {
   for (const command of [
-    'Kal subah 8 baje dawai yaad dila dena',
+    'Kal subah 8 baje dawai aur doodh yaad dila dena',
+    'Aaj se roz subah 8 baje dawai',
+    'Kal se subah 8 baje gym',
+    'Kal raat 2 baje train',
+    'Next week subah 8 baje gym',
+    'Aaj 10 baje meeting hai. 10 minute pehle remind kara dena.',
+    'At 10 AM I have to go to the office. Remind me to pick up my charger, earphones and lunch',
     'Monday ko shaam 6 baje gym',
     'Roz subah 8 baje dawai aur raat 9 baje doodh',
     'Roz subah 8 baje office, charger aur lunch le jana',
@@ -59,4 +67,29 @@ test('still reports a certain time for commands the AI completes', () => {
   assert.equal(readCommand('Kal shaam 6 baje Rahul se milna').time, '18:00');
   assert.equal(readCommand('10 and 12 baje').time, undefined);
   assert.equal(readCommand('Subah 8 baje dawai aur raat 9 baje doodh').time, undefined);
+});
+
+test('reads complete one-off commands for today, tomorrow, and later', () => {
+  const cases = {
+    'Kal subah 8 baje dawai yaad dila dena': ['Dawai', '2030-05-11T08:00', 'personal'],
+    'Kal shaam 6 baje Rahul se milna hai': ['Rahul se milna', '2030-05-11T18:00', 'personal'],
+    'Mujhe kal subah 7 baje utha dena': ['Wake up', '2030-05-11T07:00', 'wake'],
+    'Meri aaj shaam 5 baje Rahul ke saath meeting hai': ['Rahul ke saath meeting', '2030-05-10T17:00', 'meeting'],
+    'Parso dopahar 1 baje train hai': ['Train', '2030-05-12T13:00', 'travel'],
+    'Aaj raat 12 baje light band karna': ['Light band karna', '2030-05-11T00:00', 'personal'],
+    'Shaam 6 baje gym': ['Gym', '2030-05-10T18:00', 'personal'],
+    'Remind me tomorrow at 9:30 AM to call Mom': ['Call Mom', '2030-05-11T09:30', 'personal'],
+    'कल सुबह 8 बजे दवाई याद दिला देना': ['दवाई', '2030-05-11T08:00', 'personal'],
+  };
+  for (const [command, expected] of Object.entries(cases)) {
+    for (const allowRepeat of [true, false]) {
+      const [reminder] = parse(command, undefined, allowRepeat)?.reminders ?? [];
+      assert.deepEqual([reminder?.title, reminder?.localDateTime, reminder?.category], expected, command);
+      assert.equal('schedule' in reminder, false);
+    }
+  }
+  assert.match(parse('Aaj subah 8 baje dawai').clarification, /already passed/);
+  assert.match(parse('Kal 8 baje dawai').clarification, /subah/);
+  assert.equal(parse('Roz subah 8 baje dawai', undefined, false), null);
+  assert.equal(parse('Aaj raat 2 baje dawai', '2030-05-10T00:30:00').reminders[0].localDateTime, '2030-05-10T02:00');
 });

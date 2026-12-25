@@ -324,6 +324,14 @@ test('voice repeats are returned only to clients that support them', async t => 
   assert.equal(gym.localDateTime, '2030-05-13T18:00');
   assert.deepEqual([gym.title, gym.schedule, gym.daysOfWeek], ['Gym', 'custom', [1, 3]]);
 
+  const once = await (await post('/voice/parse', {
+    command: 'Kal subah 8 baje dawai yaad dila dena', timeZone: 'Asia/Kolkata', supportsRepeat: true,
+  })).json();
+  assert.equal(seen.length, 4);
+  assert.equal(once.reminders[0].eventAt, '2030-05-11T02:30:00.000Z');
+  assert.equal(once.reminders[0].schedule, 'once');
+  assert.equal(once.reminders[0].spokenText, 'Reminder: Dawai');
+
   const legacy = await parse({ localDateTime: '2030-05-10T20:00' }, false);
   assert.equal('schedule' in legacy.reminder, false);
   assert.equal(seen.at(-1), false);
